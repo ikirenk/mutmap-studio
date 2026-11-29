@@ -6,6 +6,7 @@ import { exportSvgToPngBytes } from '../services/export/pngExporter';
 import { serializeChartSvg } from '../services/export/svgSerializer';
 import { saveBinaryFile, saveTextFile } from '../services/platform';
 import { useProjectStore } from '../store/useProjectStore';
+import { getEffectiveCanvasSize } from '../types/schema';
 
 export type ExportFormat = 'svg' | 'pdf' | 'png300' | 'png600';
 
@@ -36,12 +37,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   if (!isOpen) return null;
 
+  const { width: exportW, height: exportH } = getEffectiveCanvasSize(style);
   const dpiForPng = format === 'png600' ? 600 : 300;
   const pngScale = dpiForPng / 96;
-  const outW = Math.round(style.width * pngScale);
-  const outH = Math.round(style.height * pngScale);
-  const widthInches = (style.width / 96).toFixed(1);
-  const heightInches = (style.height / 96).toFixed(1);
+  const outW = Math.round(exportW * pngScale);
+  const outH = Math.round(exportH * pngScale);
+  const widthInches = (exportW / 96).toFixed(1);
+  const heightInches = (exportH / 96).toFixed(1);
 
   const handleExport = async () => {
     const svgEl = svgRef.current;
@@ -53,8 +55,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setIsExporting(true);
     try {
       const svgMarkup = serializeChartSvg(svgEl, {
-        width: style.width,
-        height: style.height,
+        width: exportW,
+        height: exportH,
         transparentBackground: transparentBg && format !== 'pdf',
       });
 
@@ -74,8 +76,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       } else if (format === 'pdf') {
         const res = await exportSvgToPdf({
           svgMarkup,
-          widthPx: style.width,
-          heightPx: style.height,
+          widthPx: exportW,
+          heightPx: exportH,
           defaultPath: `${safeBase}.pdf`,
         });
         if (!res.canceled) {
@@ -86,8 +88,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         const dpi = format === 'png600' ? 600 : 300;
         const bytes = await exportSvgToPngBytes({
           svgMarkup,
-          widthPx: style.width,
-          heightPx: style.height,
+          widthPx: exportW,
+          heightPx: exportH,
           dpi,
           backgroundColor: style.backgroundColor,
           transparentBackground: transparentBg,
@@ -219,7 +221,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span>
               {t.vectorCanvasLabel}{' '}
               <strong>
-                {style.width} × {style.height} px
+                {exportW} × {exportH} px
               </strong>
             </span>
             <span>

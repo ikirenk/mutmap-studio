@@ -19,6 +19,7 @@ import {
   VisualizationMode,
   createDefaultFilterConfig,
   createDefaultStyleConfig,
+  normalizeLabelAngle,
 } from '../types/schema';
 import { loadPersistedSettings, savePersistedSettings } from '../services/platform';
 import type { AppLanguage } from '../i18n/translations';
@@ -40,6 +41,16 @@ function getInitialLanguage(): AppLanguage {
 }
 
 const MAX_UNDO_HISTORY = 50;
+
+type LabelAngleKey = 'protein-domain-angles' | 'cdna-exon-angles';
+function angleKeyForMode(mode: VisualizationMode): LabelAngleKey {
+  return mode === 'protein-domain' ? 'protein-domain-angles' : 'cdna-exon-angles';
+}
+
+type LegendPosKey = 'protein-domain-legend' | 'cdna-exon-legend';
+function legendKeyForMode(mode: VisualizationMode): LegendPosKey {
+  return mode === 'protein-domain' ? 'protein-domain-legend' : 'cdna-exon-legend';
+}
 
 export function getUniquePhenotypes(mutations: MutationRecord[]): string[] {
   return Array.from(
@@ -133,11 +144,20 @@ interface ProjectState {
   updateFilter: (patch: Partial<FilterConfig>) => void;
   resetFilters: () => void;
 
-  // Drag & drop positions + undo/redo
+  // Drag & drop positions + per-label angles + undo/redo
   setManualLabelPosition: (mode: VisualizationMode, id: string, coord: LabelCoord) => void;
   resetManualLabelPosition: (mode: VisualizationMode, id: string) => void;
+  setManualLabelAngle: (
+    mode: VisualizationMode,
+    id: string,
+    angle: number,
+    recordHistory?: boolean,
+  ) => void;
+  resetManualLabelAngle: (mode: VisualizationMode, id: string) => void;
   setManualClusterPosition: (id: string, coord: LabelCoord) => void;
   resetManualClusterPosition: (id: string) => void;
+  setManualLegendPosition: (mode: VisualizationMode, coord: LabelCoord) => void;
+  resetManualLegendPosition: (mode: VisualizationMode) => void;
   resetAllManualPositions: (mode: VisualizationMode) => void;
   undo: () => void;
   redo: () => void;
@@ -313,6 +333,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         'protein-domain': {},
         'cdna-exon': {},
         'cdna-exon-clusters': {},
+        'protein-domain-angles': {},
+        'cdna-exon-angles': {},
+        'protein-domain-legend': null,
+        'cdna-exon-legend': null,
       },
       undoStack: [],
       redoStack: [],
@@ -440,14 +464,63 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   resetManualLabelPosition: (mode, id) =>
     set((state) => {
-      if (!(id in state.manualLabelPositions[mode])) return state;
+      const aKey = angleKeyForMode(mode);
+      const hasPos = id in state.manualLabelPositions[mode];
+      const hasAngle = id in (state.manualLabelPositions[aKey] ?? {});
+      if (!hasPos && !hasAngle) return state;
       const prevSnapshot = structuredClone(state.manualLabelPositions);
       const copyMode = { ...state.manualLabelPositions[mode] };
       delete copyMode[id];
+      const copyAngles = { ...(state.manualLabelPositions[aKey] ?? {}) };
+      delete copyAngles[id];
       return {
         manualLabelPositions: {
           ...state.manualLabelPositions,
           [mode]: copyMode,
+          [aKey]: copyAngles,
+        },
+        undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), prevSnapshot],
+        redoStack: [],
+      };
+    }),
+
+  setManualLabelAngle: (mode, id, angle, recordHistory = true) =>
+    set((state) => {
+      const aKey = angleKeyForMode(mode);
+      const normalized = normalizeLabelAngle(angle);
+      const prevAngles = state.manualLabelPositions[aKey] ?? {};
+      if (prevAngles[id] === normalized) return state;
+      const prevSnapshot = recordHistory ? structuredClone(state.manualLabelPositions) : null;
+      const nextPositions: ManualLabelPositions = {
+        ...state.manualLabelPositions,
+        [aKey]: {
+          ...prevAngles,
+          [id]: normalized,
+        },
+      };
+      return {
+        manualLabelPositions: nextPositions,
+        ...(prevSnapshot
+          ? {
+              undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), prevSnapshot],
+              redoStack: [],
+            }
+          : {}),
+      };
+    }),
+
+  resetManualLabelAngle: (mode, id) =>
+    set((state) => {
+      const aKey = angleKeyForMode(mode);
+      const prevAngles = state.manualLabelPositions[aKey] ?? {};
+      if (!(id in prevAngles)) return state;
+      const prevSnapshot = structuredClone(state.manualLabelPositions);
+      const copyAngles = { ...prevAngles };
+      delete copyAngles[id];
+      return {
+        manualLabelPositions: {
+          ...state.manualLabelPositions,
+          [aKey]: copyAngles,
         },
         undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), prevSnapshot],
         redoStack: [],
@@ -487,18 +560,53 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       };
     }),
 
+  setManualLegendPosition: (mode, coord) =>
+    set((state) => {
+      const lKey = legendKeyForMode(mode);
+      const prevSnapshot = structuredClone(state.manualLabelPositions);
+      return {
+        manualLabelPositions: {
+          ...state.manualLabelPositions,
+          [lKey]: coord,
+        },
+        undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), prevSnapshot],
+        redoStack: [],
+      };
+    }),
+
+  resetManualLegendPosition: (mode) =>
+    set((state) => {
+      const lKey = legendKeyForMode(mode);
+      if (!state.manualLabelPositions[lKey]) return state;
+      const prevSnapshot = structuredClone(state.manualLabelPositions);
+      return {
+        manualLabelPositions: {
+          ...state.manualLabelPositions,
+          [lKey]: null,
+        },
+        undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), prevSnapshot],
+        redoStack: [],
+      };
+    }),
+
   resetAllManualPositions: (mode) =>
     set((state) => {
+      const aKey = angleKeyForMode(mode);
+      const lKey = legendKeyForMode(mode);
       const hasLabels = Object.keys(state.manualLabelPositions[mode]).length > 0;
+      const hasAngles = Object.keys(state.manualLabelPositions[aKey] ?? {}).length > 0;
+      const hasLegend = Boolean(state.manualLabelPositions[lKey]);
       const hasClusters =
         mode === 'cdna-exon' &&
         Object.keys(state.manualLabelPositions['cdna-exon-clusters']).length > 0;
-      if (!hasLabels && !hasClusters) return state;
+      if (!hasLabels && !hasAngles && !hasClusters && !hasLegend) return state;
       const prevSnapshot = structuredClone(state.manualLabelPositions);
       return {
         manualLabelPositions: {
           ...state.manualLabelPositions,
           [mode]: {},
+          [aKey]: {},
+          [lKey]: null,
           ...(mode === 'cdna-exon' ? { 'cdna-exon-clusters': {} } : {}),
         },
         undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), prevSnapshot],
@@ -567,6 +675,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         'protein-domain': {},
         'cdna-exon': {},
         'cdna-exon-clusters': {},
+        'protein-domain-angles': {},
+        'cdna-exon-angles': {},
+        'protein-domain-legend': null,
+        'cdna-exon-legend': null,
       },
       undoStack: [],
       redoStack: [],
@@ -603,7 +715,20 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       activeMode: file.visualization.activeMode,
       style: file.visualization.style,
       filter: file.visualization.filter,
-      manualLabelPositions: file.visualization.manualLabelPositions,
+      manualLabelPositions: {
+        'protein-domain': file.visualization.manualLabelPositions['protein-domain'] ?? {},
+        'cdna-exon': file.visualization.manualLabelPositions['cdna-exon'] ?? {},
+        'cdna-exon-clusters':
+          file.visualization.manualLabelPositions['cdna-exon-clusters'] ?? {},
+        'protein-domain-angles':
+          file.visualization.manualLabelPositions['protein-domain-angles'] ?? {},
+        'cdna-exon-angles':
+          file.visualization.manualLabelPositions['cdna-exon-angles'] ?? {},
+        'protein-domain-legend':
+          file.visualization.manualLabelPositions['protein-domain-legend'] ?? null,
+        'cdna-exon-legend':
+          file.visualization.manualLabelPositions['cdna-exon-legend'] ?? null,
+      },
       undoStack: [],
       redoStack: [],
     });

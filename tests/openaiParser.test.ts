@@ -207,4 +207,66 @@ describe('OpenAI provider support', () => {
     );
     expect(result.mutations).toHaveLength(1);
   });
+
+  it('automatically bisects a chunk and succeeds when the initial chunk request times out', async () => {
+    const largeTable = [
+      'Exon\tcDNA change\tProtein change\tMutation type\tFamilies(Alleles)\tPhenotype',
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `Ex-${i + 2}\tc.${100 + i * 30}G>A\tp.Gly${30 + i * 10}Ser\tMissense\t${i + 1}(${(i + 1) * 2})\tLAD-I0`,
+      ),
+    ].join('\n');
+
+    const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body as string);
+      const userPrompt: string = body.messages[1].content;
+      const lineCount = userPrompt.split('\n').filter((l: string) => l.includes('c.')).length;
+
+      // Reject chunks with > 6 variants via timeout error to trigger automatic bisection
+      if (lineCount > 6) {
+        throw new Error('İstek zaman aşımına uğradı (120 sn).');
+      }
+
+      const matches = userPrompt.match(/c\.\d+G>A/g) ?? [];
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    mutations: matches.map((cdna, idx) => ({
+                      cDNA_change: cdna,
+                      protein_change: `p.Gly${30 + idx}Ser`,
+                      mutation_type: 'Missense',
+                      patient_or_allele_count: '2(4)',
+                      phenotype_or_type: 'LAD-I0',
+                    })),
+                  }),
+                },
+              },
+            ],
+          }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await parseMutationsWithAI(largeTable, {
+      ...DEFAULT_AI_SETTINGS,
+      provider: 'openai',
+      openaiApiKey: 'sk-test-bisect',
+      model: 'gpt-4o-mini',
+      chunkMaxLines: 25,
+      chunkMaxChars: 4000,
+    });
+
+    // 1 initial timed-out call + 2 bisected half calls = 3 fetch calls
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.chunksProcessed).toBe(2);
+    expect(result.mutations).toHaveLength(12);
+  });
 });

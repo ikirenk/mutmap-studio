@@ -495,6 +495,10 @@ export function createSampleProject(): ProjectFile {
         'protein-domain': {},
         'cdna-exon': {},
         'cdna-exon-clusters': {},
+        'protein-domain-angles': {},
+        'cdna-exon-angles': {},
+        'protein-domain-legend': null,
+        'cdna-exon-legend': null,
       },
     },
   };

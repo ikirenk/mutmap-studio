@@ -103,8 +103,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-indigo-600" />
             {t.settingsTitle}
@@ -118,7 +118,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
           {/* Provider */}
           <div>
             <label className="block font-semibold text-slate-700 mb-1.5">
@@ -280,43 +280,125 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </div>
 
-          {/* Chunking Params */}
-          <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3">
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                {t.chunkMaxLinesLabel}
+          {/* Single-Prompt Mode & Request Timeout */}
+          <div className="border-t border-slate-100 pt-3 space-y-3">
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-start justify-between gap-3">
+              <label className="flex items-start gap-2 cursor-pointer flex-1">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.singlePromptMode)}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      singlePromptMode: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-800">
+                    {t.singlePromptModeLabel}
+                  </span>
+                  <span className="block text-[11px] text-slate-500 mt-0.5">
+                    {t.singlePromptModeHint}
+                  </span>
+                </span>
               </label>
-              <input
-                type="number"
-                min={5}
-                max={80}
-                value={draft.chunkMaxLines}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    chunkMaxLines: Math.max(5, parseInt(e.target.value, 10) || 25),
-                  }))
-                }
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
-              />
+
+              <div className="w-28 shrink-0">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {t.requestTimeoutLabel}
+                </label>
+                <input
+                  type="number"
+                  min={15}
+                  max={600}
+                  step={15}
+                  value={draft.requestTimeoutSec ?? 120}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      requestTimeoutSec: Math.max(
+                        15,
+                        Math.min(600, parseInt(e.target.value, 10) || 120),
+                      ),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1 border border-slate-300 rounded-md font-mono bg-white"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                {t.chunkOverlapLabel}
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={5}
-                value={draft.chunkOverlapLines}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    chunkOverlapLines: Math.max(0, Math.min(5, parseInt(e.target.value, 10) || 0)),
-                  }))
-                }
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
-              />
+
+            {/* Chunking Params */}
+            <div
+              className={`grid grid-cols-3 gap-3 transition-opacity ${
+                draft.singlePromptMode ? 'opacity-45 pointer-events-none' : ''
+              }`}
+            >
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  {t.chunkMaxLinesLabel}
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  max={80}
+                  disabled={Boolean(draft.singlePromptMode)}
+                  value={draft.chunkMaxLines}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      chunkMaxLines: Math.max(5, parseInt(e.target.value, 10) || 25),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  {t.chunkMaxCharsLabel}
+                </label>
+                <input
+                  type="number"
+                  min={800}
+                  max={12000}
+                  step={200}
+                  disabled={Boolean(draft.singlePromptMode)}
+                  value={draft.chunkMaxChars ?? 3200}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      chunkMaxChars: Math.max(
+                        800,
+                        Math.min(12000, parseInt(e.target.value, 10) || 3200),
+                      ),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  {t.chunkOverlapLabel}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  disabled={Boolean(draft.singlePromptMode)}
+                  value={draft.chunkOverlapLines}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      chunkOverlapLines: Math.max(
+                        0,
+                        Math.min(5, parseInt(e.target.value, 10) || 0),
+                      ),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
+                />
+              </div>
             </div>
           </div>
 

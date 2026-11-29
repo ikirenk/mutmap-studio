@@ -49,6 +49,32 @@ describe('computeClusterOffsets', () => {
     expect(distinctX.size).toBeGreaterThan(1);
     expect(clustered.maxHalfWidth).toBeGreaterThan(5);
   });
+
+  it('stacks downward with positive increasing dy when direction is down', () => {
+    const downSingle = computeClusterOffsets(5, {
+      symbolSize: 5,
+      gap: 2,
+      threshold: 10,
+      maxWidth: 5,
+      direction: 'down',
+    });
+    expect(downSingle.points).toHaveLength(5);
+    expect(downSingle.points[0].dy).toBe(0);
+    for (let i = 1; i < downSingle.points.length; i++) {
+      expect(downSingle.points[i].dy).toBeGreaterThan(downSingle.points[i - 1].dy);
+    }
+
+    const downPyramid = computeClusterOffsets(20, {
+      symbolSize: 5,
+      gap: 2,
+      threshold: 8,
+      maxWidth: 4,
+      direction: 'down',
+    });
+    expect(downPyramid.points).toHaveLength(20);
+    expect(Math.max(...downPyramid.points.map((p) => p.dy))).toBeGreaterThan(0);
+    expect(Math.min(...downPyramid.points.map((p) => p.dy))).toBe(0);
+  });
 });
 
 describe('resolveClusterHorizontalPositions', () => {
@@ -119,6 +145,15 @@ describe('computeClusterStemPolyline', () => {
     expect(pts).toHaveLength(4);
     expect(pts[0]).toBe('1007.0,500.0');
     expect(pts[3]).toBe('980.0,456.0');
+
+    // Downward angled stem (bottom cluster below exon bar)
+    const downward = computeClusterStemPolyline(400, 320, 430, 365);
+    const dPts = downward.split(' ');
+    expect(dPts).toHaveLength(4);
+    expect(dPts[0]).toBe('400.0,320.0');
+    expect(parseFloat(dPts[1].split(',')[1])).toBeGreaterThan(320);
+    expect(parseFloat(dPts[2].split(',')[1])).toBeLessThan(365);
+    expect(dPts[3]).toBe('430.0,365.0');
   });
 });
 
@@ -127,6 +162,8 @@ describe('Mode 2 schema backwards-compatibility', () => {
     const parsedStyle = StyleConfigSchema.parse({
       mutationStyles: createDefaultMutationStyles(),
     });
+    expect(parsedStyle.mode2SplitBy).toBe('top-only');
+    expect(parsedStyle.mode2SplitMinCount).toBe(5);
     expect(parsedStyle.mode2LabelPlacement).toBe('leader-lines');
     expect(parsedStyle.mode2LabelFontFamily).toBe('inherit');
     expect(parsedStyle.mode2LabelFontSize).toBe(10.5);

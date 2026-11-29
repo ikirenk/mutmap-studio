@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  Clock,
   Dna,
   Download,
   FilePlus2,
@@ -10,9 +11,11 @@ import {
   Settings,
   Sparkles,
   Table2,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { useT } from '../i18n/translations';
+import { RecentProjectEntry } from '../services/recentProjects';
 import { AppTab, useProjectStore } from '../store/useProjectStore';
 
 export interface HeaderBarProps {
@@ -20,6 +23,11 @@ export interface HeaderBarProps {
   onSaveProject: () => void;
   onOpenExport: () => void;
   onOpenSettings: () => void;
+  recentProjects: RecentProjectEntry[];
+  lastAutoSavedAt: string | null;
+  onLoadRecentProject: (entry: RecentProjectEntry) => void;
+  onDeleteRecentProject: (id: string) => void;
+  onClearRecentProjects: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -27,8 +35,36 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onSaveProject,
   onOpenExport,
   onOpenSettings,
+  recentProjects,
+  lastAutoSavedAt,
+  onLoadRecentProject,
+  onDeleteRecentProject,
+  onClearRecentProjects,
 }) => {
   const { lang, t } = useT();
+  const [recentOpen, setRecentOpen] = useState(false);
+  const recentMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!recentOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (recentMenuRef.current && !recentMenuRef.current.contains(e.target as Node)) {
+        setRecentOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [recentOpen]);
+
+  const formatShortTime = (iso: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString(lang === 'tr' ? 'tr-TR' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
   const setLanguage = useProjectStore((s) => s.setLanguage);
   const activeTab = useProjectStore((s) => s.activeTab);
   const setActiveTab = useProjectStore((s) => s.setActiveTab);
@@ -61,11 +97,21 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               v1.0
             </span>
           </div>
-          <div className="text-[11px] text-slate-500">
-            <span className="font-semibold text-slate-700">{gene.geneSymbol}</span>
-            {' · '}
-            {gene.proteinLengthAa} aa / {gene.cdnaLengthBp} bp · {mutationCount}{' '}
-            {t.mutationsWord}
+          <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+            <span>
+              <span className="font-semibold text-slate-700">{gene.geneSymbol}</span>
+              {' · '}
+              {gene.proteinLengthAa} aa / {gene.cdnaLengthBp} bp · {mutationCount}{' '}
+              {t.mutationsWord}
+            </span>
+            {lastAutoSavedAt && (
+              <span
+                className="hidden 2xl:inline text-[10px] px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200"
+                title={lastAutoSavedAt}
+              >
+                {t.autoSavedBadge(formatShortTime(lastAutoSavedAt))}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -134,6 +180,84 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <Sparkles className="w-3.5 h-3.5" />
           <span className="hidden xl:inline">{t.sampleData}</span>
         </button>
+
+        {/* Recent Projects / Auto-Save Menu */}
+        <div className="relative" ref={recentMenuRef}>
+          <button
+            type="button"
+            onClick={() => setRecentOpen((v) => !v)}
+            title={t.recentProjectsTitle}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200"
+          >
+            <Clock className="w-3.5 h-3.5 text-indigo-600" />
+            <span className="hidden lg:inline">{t.recentProjectsBtn}</span>
+          </button>
+
+          {recentOpen && (
+            <div className="absolute right-0 mt-1.5 w-80 bg-white rounded-xl shadow-xl border border-slate-200 z-50 overflow-hidden">
+              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-bold text-slate-800">{t.recentProjectsTitle}</div>
+                  {lastAutoSavedAt && (
+                    <div className="text-[10px] text-emerald-700">
+                      {t.autoSavedBadge(formatShortTime(lastAutoSavedAt))}
+                    </div>
+                  )}
+                </div>
+                {recentProjects.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearRecentProjects}
+                    className="text-[11px] text-slate-500 hover:text-red-600"
+                  >
+                    {t.clearAllBtn}
+                  </button>
+                )}
+              </div>
+
+              {recentProjects.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500">
+                  {t.noRecentProjects}
+                </div>
+              ) : (
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                  {recentProjects.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="px-3 py-2 hover:bg-indigo-50/60 flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLoadRecentProject(entry);
+                          setRecentOpen(false);
+                        }}
+                        className="flex-1 text-left min-w-0"
+                      >
+                        <div className="text-xs font-semibold text-slate-800 truncate">
+                          {entry.projectName}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          <span className="font-semibold text-indigo-700">{entry.geneSymbol}</span>
+                          {' · '}
+                          {entry.mutationCount} {t.mutationsWord} · {formatShortTime(entry.savedAt)}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteRecentProject(entry.id)}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        title={t.deleteRecentTitle}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

@@ -1,3 +1,53 @@
+export interface MultiplierDecomposition {
+  multiCount: number;
+  singleCount: number;
+  totalSymbols: number;
+}
+
+export function resolveEffectiveMultiplier(
+  globalEnabled: boolean,
+  globalUnit: number,
+  mutationOverride?: number | null,
+): { enabled: boolean; unit: number } {
+  if (mutationOverride === 0) {
+    return { enabled: false, unit: 1 };
+  }
+  if (typeof mutationOverride === 'number' && mutationOverride >= 2) {
+    return { enabled: true, unit: Math.min(100, Math.floor(mutationOverride)) };
+  }
+  return {
+    enabled: globalEnabled,
+    unit: Math.max(2, Math.floor(globalUnit || 5)),
+  };
+}
+
+/**
+ * Splits a mutation count into large multiplier symbols (e.g. each worth 5x or 10x)
+ * plus remainder 1x symbols so ultra-dense hotspots fit cleanly on screen.
+ */
+export function decomposeCountWithMultiplier(
+  count: number,
+  unit: number,
+  enabled: boolean,
+): MultiplierDecomposition {
+  const safeCount = Math.max(0, Math.floor(count));
+  if (!enabled || unit < 2 || safeCount < unit) {
+    return {
+      multiCount: 0,
+      singleCount: safeCount,
+      totalSymbols: safeCount,
+    };
+  }
+  const safeUnit = Math.max(2, Math.floor(unit));
+  const multiCount = Math.floor(safeCount / safeUnit);
+  const singleCount = safeCount % safeUnit;
+  return {
+    multiCount,
+    singleCount,
+    totalSymbols: multiCount + singleCount,
+  };
+}
+
 export interface ClusterOffsetPoint {
   dx: number;
   dy: number;
@@ -16,6 +66,7 @@ export interface ClusterOffsetOptions {
   gap?: number;
   threshold: number;
   maxWidth: number;
+  direction?: 'up' | 'down';
 }
 
 export interface ClusterHorizontalInput {
@@ -51,6 +102,7 @@ export function computeClusterOffsets(
   const stepY = options.symbolSize * 2 + gap;
   const threshold = Math.max(2, options.threshold);
   const maxWidth = Math.max(2, options.maxWidth);
+  const dirSign = options.direction === 'down' ? 1 : -1;
   // Diamond and triangle symbols extend to ~1.25x radius + stroke
   const outerRadius = options.symbolSize * 1.35;
 
@@ -60,7 +112,7 @@ export function computeClusterOffsets(
     for (let row = 0; row < safeCount; row++) {
       points.push({
         dx: 0,
-        dy: -(row * stepY),
+        dy: dirSign * (row * stepY),
         row,
         col: 0,
       });
@@ -72,7 +124,7 @@ export function computeClusterOffsets(
     };
   }
 
-  // Upward-expanding pyramid/block cluster when count > threshold
+  // Expanding pyramid/block cluster when count > threshold
   const rowsPerBand = Math.max(2, Math.floor(threshold / 3));
   let remaining = safeCount;
   let rowIndex = 0;
@@ -89,7 +141,7 @@ export function computeClusterOffsets(
       const dx = colsInRow === 1 ? 0 : col * stepX - rowSpanWidth / 2;
       points.push({
         dx,
-        dy: -(rowIndex * stepY),
+        dy: dirSign * (rowIndex * stepY),
         row: rowIndex,
         col,
       });
@@ -205,24 +257,24 @@ export function resolveClusterHorizontalPositions(
  */
 export function computeClusterStemPolyline(
   anchorX: number,
-  exonBarTopY: number,
+  barEdgeY: number,
   clusterX: number,
-  clusterBottomY: number,
+  clusterEdgeY: number,
 ): string {
   if (Math.abs(clusterX - anchorX) < 1.5) {
-    return `${anchorX.toFixed(1)},${exonBarTopY.toFixed(1)} ${clusterX.toFixed(1)},${clusterBottomY.toFixed(1)}`;
+    return `${anchorX.toFixed(1)},${barEdgeY.toFixed(1)} ${clusterX.toFixed(1)},${clusterEdgeY.toFixed(1)}`;
   }
 
-  const verticalSpan = Math.max(4, exonBarTopY - clusterBottomY);
-  const stubBottom = Math.min(6, verticalSpan * 0.22);
-  const stubTop = Math.min(6, verticalSpan * 0.22);
-  const y1 = exonBarTopY - stubBottom;
-  const y2 = clusterBottomY + stubTop;
+  const dir = clusterEdgeY <= barEdgeY ? -1 : 1;
+  const verticalSpan = Math.max(4, Math.abs(barEdgeY - clusterEdgeY));
+  const stub = Math.min(6, verticalSpan * 0.22);
+  const y1 = barEdgeY + dir * stub;
+  const y2 = clusterEdgeY - dir * stub;
 
   return [
-    `${anchorX.toFixed(1)},${exonBarTopY.toFixed(1)}`,
+    `${anchorX.toFixed(1)},${barEdgeY.toFixed(1)}`,
     `${anchorX.toFixed(1)},${y1.toFixed(1)}`,
     `${clusterX.toFixed(1)},${y2.toFixed(1)}`,
-    `${clusterX.toFixed(1)},${clusterBottomY.toFixed(1)}`,
+    `${clusterX.toFixed(1)},${clusterEdgeY.toFixed(1)}`,
   ].join(' ');
 }

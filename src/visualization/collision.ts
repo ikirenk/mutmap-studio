@@ -310,19 +310,20 @@ export function computeLeaderPolyline(
 ): string {
   const barMidY = (barTopY + barBottomY) / 2;
   const isAbove = labelY <= barMidY;
+  const dir = isAbove ? -1 : 1;
   const startY = isAbove ? barTopY : barBottomY;
   const endY = isAbove ? labelY + boxHeight / 2 + 2 : labelY - boxHeight / 2 - 2;
-  const stub = isAbove ? -12 : 12;
-  const kneeY = startY + stub;
+  const verticalSpan = (endY - startY) * dir;
 
-  // If label is nearly aligned vertically, draw a neat straight/short elbow
-  if (Math.abs(labelX - anchorX) < 3) {
+  // If label is nearly aligned vertically or dragged very close to the bar edge, draw a direct segment
+  if (Math.abs(labelX - anchorX) < 3 || verticalSpan <= 4) {
     return `${anchorX.toFixed(1)},${startY.toFixed(1)} ${labelX.toFixed(1)},${endY.toFixed(1)}`;
   }
 
-  const bendY = isAbove
-    ? Math.max(endY + 6, Math.min(kneeY, endY + 14))
-    : Math.min(endY - 6, Math.max(kneeY, endY - 14));
+  const startStub = Math.min(10, verticalSpan * 0.22);
+  const endStub = Math.min(10, verticalSpan * 0.22);
+  const kneeY = startY + dir * startStub;
+  const bendY = endY - dir * endStub;
 
   return [
     `${anchorX.toFixed(1)},${startY.toFixed(1)}`,

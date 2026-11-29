@@ -18,6 +18,7 @@ import {
   STYLE_PRESETS,
   SYMBOL_SHAPES,
   SymbolShape,
+  getEffectiveCanvasSize,
 } from '../types/schema';
 
 export const StyleFilterSidebar: React.FC = () => {
@@ -304,6 +305,76 @@ export const StyleFilterSidebar: React.FC = () => {
                   <Sliders className="w-3.5 h-3.5" />
                   {t.mode2SettingsTitle}
                 </h3>
+
+                {/* Üst / Alt Yerleşim Kuralı */}
+                <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      {t.splitRuleLabel}
+                    </label>
+                    <select
+                      value={style.mode2SplitBy}
+                      onChange={(e) =>
+                        updateStyle({
+                          mode2SplitBy: e.target.value as typeof style.mode2SplitBy,
+                        })
+                      }
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="top-only">{t.splitTopOnly}</option>
+                      <option value="frequency">{t.splitFrequency}</option>
+                      <option value="phenotype">{t.splitPhenotype}</option>
+                      <option value="mutation-type">{t.splitMutType}</option>
+                      <option value="alternating">{t.splitAlternating}</option>
+                    </select>
+                  </div>
+
+                  {style.mode2SplitBy === 'frequency' && (
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-600 mb-1">
+                        <span>{t.splitMinCountLabel}</span>
+                        <span className="font-mono font-semibold text-indigo-700">
+                          ≥ {style.mode2SplitMinCount}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={style.mode2SplitMinCount}
+                        onChange={(e) =>
+                          updateStyle({
+                            mode2SplitMinCount: Math.max(
+                              1,
+                              parseInt(e.target.value || '1', 10),
+                            ),
+                          })
+                        }
+                        className="w-full px-2 py-1 border border-slate-300 rounded-md font-mono bg-white"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">{t.splitMinCountHint}</p>
+                    </div>
+                  )}
+
+                  {style.mode2SplitBy === 'phenotype' && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        {t.topPhenotypeLabel}
+                      </label>
+                      <select
+                        value={style.mode2TopPhenotype}
+                        onChange={(e) => updateStyle({ mode2TopPhenotype: e.target.value })}
+                        className="w-full px-2 py-1.5 border border-slate-300 rounded-md bg-white"
+                      >
+                        {uniquePhenotypes.map((ph) => (
+                          <option key={ph} value={ph}>
+                            {ph}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
 
                 {/* Etiket Gösterimi & Yerleşimi */}
                 <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
@@ -601,6 +672,57 @@ export const StyleFilterSidebar: React.FC = () => {
                       className="w-full accent-indigo-600"
                     />
                   </div>
+
+                  {/* Multiplier Summary Symbol (e.g. 5x / 10x) */}
+                  <div className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2">
+                    <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={style.mode2UseMultiplierSymbol}
+                        onChange={(e) =>
+                          updateStyle({ mode2UseMultiplierSymbol: e.target.checked })
+                        }
+                      />
+                      <span>{t.multiplierEnableLabel}</span>
+                    </label>
+                    <p className="text-[10px] text-slate-500">{t.multiplierHint}</p>
+
+                    {style.mode2UseMultiplierSymbol && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center gap-1">
+                          {[5, 10, 20, 25].map((unit) => (
+                            <button
+                              key={unit}
+                              type="button"
+                              onClick={() => updateStyle({ mode2MultiplierUnit: unit })}
+                              className={`flex-1 py-1 rounded border text-[11px] font-mono ${
+                                style.mode2MultiplierUnit === unit
+                                  ? 'bg-indigo-600 text-white border-indigo-600 font-semibold'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {unit}×
+                            </button>
+                          ))}
+                          <input
+                            type="number"
+                            min={2}
+                            max={100}
+                            value={style.mode2MultiplierUnit}
+                            onChange={(e) =>
+                              updateStyle({
+                                mode2MultiplierUnit: Math.max(
+                                  2,
+                                  Math.min(100, parseInt(e.target.value, 10) || 5),
+                                ),
+                              })
+                            }
+                            className="w-12 px-1.5 py-1 border border-slate-300 rounded text-[11px] font-mono bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Ekzon & Bağlantı Çizgisi */}
@@ -852,6 +974,164 @@ export const StyleFilterSidebar: React.FC = () => {
                 </div>
               </div>
 
+              {/* Workable Canvas Expansion (px) */}
+              <div className="p-2 rounded-lg border border-indigo-200 bg-indigo-50/40 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-semibold text-indigo-900">
+                    {t.canvasExpandTitle}
+                  </span>
+                  {(() => {
+                    const eff = getEffectiveCanvasSize(style);
+                    return (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700">
+                        {eff.width} × {eff.height} px
+                      </span>
+                    );
+                  })()}
+                </div>
+                <p className="text-[10px] text-slate-500">{t.canvasExpandHint}</p>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { key: 'canvasExpandTop', label: t.padTop },
+                      { key: 'canvasExpandBottom', label: t.padBottom },
+                      { key: 'canvasExpandLeft', label: t.padLeft },
+                      { key: 'canvasExpandRight', label: t.padRight },
+                    ] as const
+                  ).map((item) => (
+                    <div key={item.key}>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        {item.label}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={800}
+                        step={20}
+                        value={style[item.key]}
+                        onChange={(e) =>
+                          updateStyle({
+                            [item.key]: Math.max(
+                              0,
+                              Math.min(800, parseInt(e.target.value, 10) || 0),
+                            ),
+                          })
+                        }
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-mono text-[11px] bg-white"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between gap-1 pt-0.5">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateStyle({
+                          canvasExpandTop: Math.min(800, style.canvasExpandTop + 100),
+                        })
+                      }
+                      className="px-2 py-0.5 rounded border border-indigo-200 bg-white text-[10px] font-medium text-indigo-700 hover:bg-indigo-100"
+                    >
+                      {t.expandTopQuick}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateStyle({
+                          canvasExpandBottom: Math.min(800, style.canvasExpandBottom + 100),
+                        })
+                      }
+                      className="px-2 py-0.5 rounded border border-indigo-200 bg-white text-[10px] font-medium text-indigo-700 hover:bg-indigo-100"
+                    >
+                      {t.expandBottomQuick}
+                    </button>
+                  </div>
+
+                  {(style.canvasExpandTop > 0 ||
+                    style.canvasExpandBottom > 0 ||
+                    style.canvasExpandLeft > 0 ||
+                    style.canvasExpandRight > 0) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateStyle({
+                          canvasExpandTop: 0,
+                          canvasExpandBottom: 0,
+                          canvasExpandLeft: 0,
+                          canvasExpandRight: 0,
+                        })
+                      }
+                      className="text-[10px] text-indigo-600 hover:underline"
+                    >
+                      {t.reset}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Extra Canvas Edge Padding (px) */}
+              <div className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    {t.edgePaddingTitle}
+                  </span>
+                  {(style.paddingTop > 0 ||
+                    style.paddingBottom > 0 ||
+                    style.paddingLeft > 0 ||
+                    style.paddingRight > 0) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateStyle({
+                          paddingTop: 0,
+                          paddingBottom: 0,
+                          paddingLeft: 0,
+                          paddingRight: 0,
+                        })
+                      }
+                      className="text-[10px] text-indigo-600 hover:underline"
+                    >
+                      {t.reset}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { key: 'paddingTop', label: t.padTop },
+                      { key: 'paddingBottom', label: t.padBottom },
+                      { key: 'paddingLeft', label: t.padLeft },
+                      { key: 'paddingRight', label: t.padRight },
+                    ] as const
+                  ).map((item) => (
+                    <div key={item.key}>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        {item.label}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={240}
+                        step={10}
+                        value={style[item.key]}
+                        onChange={(e) =>
+                          updateStyle({
+                            [item.key]: Math.max(
+                              0,
+                              Math.min(240, parseInt(e.target.value, 10) || 0),
+                            ),
+                          })
+                        }
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-mono text-[11px] bg-white"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <label className="block text-[11px] text-slate-600 mb-1">
                   {t.legendPosLabel}
@@ -879,6 +1159,62 @@ export const StyleFilterSidebar: React.FC = () => {
                 />
                 <span>{t.legendShowCounts}</span>
               </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={style.avoidLegendOverlap}
+                  onChange={(e) => updateStyle({ avoidLegendOverlap: e.target.checked })}
+                />
+                <span>{t.avoidLegendOverlapLabel}</span>
+              </label>
+
+              {/* Long Label Truncation + Bottom Footnotes */}
+              <div className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2">
+                <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={style.truncateLongLabels}
+                    onChange={(e) =>
+                      updateStyle({ truncateLongLabels: e.target.checked })
+                    }
+                  />
+                  <span>{t.truncateLabelsEnable}</span>
+                </label>
+
+                {style.truncateLongLabels && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-600">
+                        <span>{t.maxLabelLenLabel}</span>
+                        <span className="font-mono">{style.maxLabelLength}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={60}
+                        value={style.maxLabelLength}
+                        onChange={(e) =>
+                          updateStyle({
+                            maxLabelLength: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="w-full accent-indigo-600"
+                      />
+                    </div>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={style.showTruncatedFootnote}
+                        onChange={(e) =>
+                          updateStyle({ showTruncatedFootnote: e.target.checked })
+                        }
+                      />
+                      <span>{t.showFootnoteLabel}</span>
+                    </label>
+                  </div>
+                )}
+              </div>
             </section>
           </>
         ) : (

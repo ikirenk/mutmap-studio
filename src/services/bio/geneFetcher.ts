@@ -124,15 +124,102 @@ function deduplicateDomains(domains: ProteinDomain[]): ProteinDomain[] {
 export interface GeneFetchResult {
   geneStructure: Partial<GeneStructure>;
   warnings: string[];
+  fromCache?: boolean;
+  cachedAt?: string;
+}
+
+export const GENE_CACHE_STORAGE_KEY = 'mutmap_studio_gene_cache_v1';
+
+interface CachedGeneRecord {
+  symbol: string;
+  cachedAt: string;
+  geneStructure: Partial<GeneStructure>;
+  warnings: string[];
+}
+
+function getGeneCacheStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readGeneCacheMap(): Record<string, CachedGeneRecord> {
+  const storage = getGeneCacheStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(GENE_CACHE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, CachedGeneRecord>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeGeneCacheMap(map: Record<string, CachedGeneRecord>): void {
+  const storage = getGeneCacheStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(GENE_CACHE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getCachedGeneStructure(geneSymbol: string): GeneFetchResult | null {
+  const sym = geneSymbol.trim().toUpperCase();
+  if (!sym) return null;
+  const map = readGeneCacheMap();
+  const entry = map[sym];
+  if (!entry || !entry.geneStructure) return null;
+  return {
+    geneStructure: entry.geneStructure,
+    warnings: Array.isArray(entry.warnings) ? entry.warnings : [],
+    fromCache: true,
+    cachedAt: entry.cachedAt,
+  };
+}
+
+export function listCachedGeneSymbols(): string[] {
+  const map = readGeneCacheMap();
+  return Object.values(map)
+    .sort((a, b) => (b.cachedAt || '').localeCompare(a.cachedAt || ''))
+    .map((e) => e.symbol);
+}
+
+export function clearGeneStructureCache(): void {
+  const storage = getGeneCacheStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(GENE_CACHE_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**
  * Fetches reviewed human protein length & domains from UniProt and canonical coding exons from Ensembl.
+ * Uses local cache when available unless `forceRefresh: true` is passed.
  */
-export async function fetchGeneStructureFromApis(geneSymbol: string): Promise<GeneFetchResult> {
+export async function fetchGeneStructureFromApis(
+  geneSymbol: string,
+  options: { forceRefresh?: boolean } = {},
+): Promise<GeneFetchResult> {
   const symbol = geneSymbol.trim().toUpperCase();
   if (!symbol) {
     throw new Error('Lütfen geçerli bir gen sembolü girin (ör. ITGB2, TP53, BRCA1).');
+  }
+
+  if (!options.forceRefresh) {
+    const cached = getCachedGeneStructure(symbol);
+    if (cached) {
+      return cached;
+    }
   }
 
   const warnings: string[] = [];
@@ -254,5 +341,15 @@ export async function fetchGeneStructureFromApis(geneSymbol: string): Promise<Ge
     throw new Error(warnings.join(' ') || `"${symbol}" için gen yapısı verisi alınamadı.`);
   }
 
-  return { geneStructure: partial, warnings };
+  const cachedAt = new Date().toISOString();
+  const cacheMap = readGeneCacheMap();
+  cacheMap[symbol] = {
+    symbol,
+    cachedAt,
+    geneStructure: partial,
+    warnings,
+  };
+  writeGeneCacheMap(cacheMap);
+
+  return { geneStructure: partial, warnings, fromCache: false, cachedAt };
 }

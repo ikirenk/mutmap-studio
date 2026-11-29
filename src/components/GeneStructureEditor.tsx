@@ -2,16 +2,22 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   CloudDownload,
+  Database,
   Dna,
   FileDown,
   FileUp,
   Layers,
   Loader2,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { useT } from '../i18n/translations';
-import { fetchGeneStructureFromApis } from '../services/bio/geneFetcher';
+import {
+  clearGeneStructureCache,
+  fetchGeneStructureFromApis,
+  listCachedGeneSymbols,
+} from '../services/bio/geneFetcher';
 import { openTextFile, saveTextFile } from '../services/platform';
 import { useProjectStore } from '../store/useProjectStore';
 import { ExonRegion, ProteinDomain } from '../types/schema';
@@ -38,13 +44,21 @@ export const GeneStructureEditor: React.FC<GeneStructureEditorProps> = ({ onNoti
   const [isFetching, setIsFetching] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetchWarnings, setFetchWarnings] = useState<string[]>([]);
+  const [cachedSymbols, setCachedSymbols] = useState<string[]>(() =>
+    listCachedGeneSymbols(),
+  );
+  const [lastFetchedFromCache, setLastFetchedFromCache] = useState(false);
 
-  const handleFetchApi = async () => {
+  const handleFetchApi = async (forceRefresh = false, symbolOverride?: string) => {
+    const targetSymbol = (symbolOverride ?? lookupSymbol).trim().toUpperCase();
+    if (!targetSymbol) return;
+    setLookupSymbol(targetSymbol);
     setIsFetching(true);
     setFetchError(null);
     setFetchWarnings([]);
+    setLastFetchedFromCache(false);
     try {
-      const result = await fetchGeneStructureFromApis(lookupSymbol);
+      const result = await fetchGeneStructureFromApis(targetSymbol, { forceRefresh });
       const merged = {
         ...gene,
         ...result.geneStructure,
@@ -53,8 +67,12 @@ export const GeneStructureEditor: React.FC<GeneStructureEditorProps> = ({ onNoti
       };
       setGeneStructure(merged);
       setFetchWarnings(result.warnings);
+      setLastFetchedFromCache(Boolean(result.fromCache));
+      setCachedSymbols(listCachedGeneSymbols());
       onNotify(
-        t.geneFetchedMsg(merged.geneSymbol, merged.domains.length, merged.exons.length),
+        result.fromCache
+          ? t.geneCachedMsg(merged.geneSymbol, merged.domains.length, merged.exons.length)
+          : t.geneFetchedMsg(merged.geneSymbol, merged.domains.length, merged.exons.length),
         'success',
       );
     } catch (err) {
@@ -62,6 +80,13 @@ export const GeneStructureEditor: React.FC<GeneStructureEditorProps> = ({ onNoti
     } finally {
       setIsFetching(false);
     }
+  };
+
+  const handleClearCache = () => {
+    clearGeneStructureCache();
+    setCachedSymbols([]);
+    setLastFetchedFromCache(false);
+    onNotify(t.geneCacheClearedMsg, 'info');
   };
 
   const handleImportDomains = async () => {
@@ -205,7 +230,7 @@ export const GeneStructureEditor: React.FC<GeneStructureEditorProps> = ({ onNoti
             />
             <button
               type="button"
-              onClick={handleFetchApi}
+              onClick={() => void handleFetchApi(false)}
               disabled={isFetching || !lookupSymbol.trim()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 shadow-sm"
             >
@@ -218,6 +243,16 @@ export const GeneStructureEditor: React.FC<GeneStructureEditorProps> = ({ onNoti
             </button>
             <button
               type="button"
+              onClick={() => void handleFetchApi(true)}
+              disabled={isFetching || !lookupSymbol.trim()}
+              title={t.refreshFromApiTitle}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {t.refreshFromApiBtn}
+            </button>
+            <button
+              type="button"
               onClick={handleExportGeneJson}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200"
             >
@@ -226,6 +261,41 @@ export const GeneStructureEditor: React.FC<GeneStructureEditorProps> = ({ onNoti
             </button>
           </div>
         </div>
+
+        {(cachedSymbols.length > 0 || lastFetchedFromCache) && (
+          <div className="mt-3 p-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                <Database className="w-3.5 h-3.5 text-emerald-600" />
+                {t.geneCacheTitle}
+              </span>
+              {cachedSymbols.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onClick={() => void handleFetchApi(false, sym)}
+                  className="px-2 py-0.5 rounded bg-white border border-slate-300 font-mono font-semibold text-indigo-700 hover:bg-indigo-50 hover:border-indigo-300"
+                >
+                  {sym}
+                </button>
+              ))}
+              {lastFetchedFromCache && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">
+                  {t.loadedFromCacheBadge}
+                </span>
+              )}
+            </div>
+            {cachedSymbols.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearCache}
+                className="text-slate-500 hover:text-red-600 font-medium"
+              >
+                {t.clearGeneCacheBtn}
+              </button>
+            )}
+          </div>
+        )}
 
         {fetchError && (
           <div className="mt-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2">

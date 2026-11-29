@@ -9,6 +9,15 @@ import { SettingsModal } from './components/SettingsModal';
 import { StyleFilterSidebar } from './components/StyleFilterSidebar';
 import { useT } from './i18n/translations';
 import { openTextFile, saveTextFile } from './services/platform';
+import {
+  RecentProjectEntry,
+  clearRecentProjects,
+  listRecentProjects,
+  loadAutoSaveSnapshot,
+  removeRecentProject,
+  saveAutoSaveSnapshot,
+  upsertRecentProject,
+} from './services/recentProjects';
 import { useProjectStore } from './store/useProjectStore';
 import { ProjectFileSchema } from './types/schema';
 
@@ -20,6 +29,13 @@ interface ToastState {
 export const App: React.FC = () => {
   const { t } = useT();
   const activeTab = useProjectStore((s) => s.activeTab);
+  const projectName = useProjectStore((s) => s.projectName);
+  const mutations = useProjectStore((s) => s.mutations);
+  const activeMode = useProjectStore((s) => s.activeMode);
+  const style = useProjectStore((s) => s.style);
+  const filter = useProjectStore((s) => s.filter);
+  const manualLabelPositions = useProjectStore((s) => s.manualLabelPositions);
+  const rawInputText = useProjectStore((s) => s.rawInputText);
   const gene = useProjectStore((s) => s.geneStructure);
   const undo = useProjectStore((s) => s.undo);
   const redo = useProjectStore((s) => s.redo);
@@ -31,6 +47,11 @@ export const App: React.FC = () => {
   const [exportOpen, setExportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() =>
+    listRecentProjects(),
+  );
+  const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
+  const didMountAutoSaveRef = useRef(false);
 
   const notify = useCallback(
     (message: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -41,7 +62,38 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void loadAISettingsFromDisk();
-  }, [loadAISettingsFromDisk]);
+    const restored = loadAutoSaveSnapshot();
+    if (restored) {
+      loadProjectFile(restored.project);
+      setLastAutoSavedAt(restored.savedAt);
+    }
+    setRecentProjects(listRecentProjects());
+  }, [loadAISettingsFromDisk, loadProjectFile]);
+
+  // Debounced auto-save whenever project data/layout changes
+  useEffect(() => {
+    if (!didMountAutoSaveRef.current) {
+      didMountAutoSaveRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const proj = toProjectFile();
+      const ts = saveAutoSaveSnapshot(proj);
+      if (ts) setLastAutoSavedAt(ts);
+      setRecentProjects(upsertRecentProject(proj));
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [
+    projectName,
+    gene,
+    mutations,
+    activeMode,
+    style,
+    filter,
+    manualLabelPositions,
+    rawInputText,
+    toProjectFile,
+  ]);
 
   useEffect(() => {
     if (!toast) return;
@@ -51,6 +103,8 @@ export const App: React.FC = () => {
 
   const handleSaveProject = useCallback(async () => {
     const project = toProjectFile();
+    saveAutoSaveSnapshot(project);
+    setRecentProjects(upsertRecentProject(project));
     const res = await saveTextFile({
       defaultPath: `${gene.geneSymbol || 'mutmap'}_project.json`,
       filters: [{ name: t.projectFilterName, extensions: ['json'] }],
@@ -76,6 +130,9 @@ export const App: React.FC = () => {
         );
       }
       loadProjectFile(parsed.data);
+      const ts = saveAutoSaveSnapshot(parsed.data);
+      if (ts) setLastAutoSavedAt(ts);
+      setRecentProjects(upsertRecentProject(parsed.data));
       notify(
         t.projectLoaded(parsed.data.metadata.projectName, parsed.data.mutations.length),
         'success',
@@ -87,6 +144,28 @@ export const App: React.FC = () => {
       );
     }
   }, [loadProjectFile, notify, t]);
+
+  const handleLoadRecent = useCallback(
+    (entry: RecentProjectEntry) => {
+      loadProjectFile(entry.project);
+      const ts = saveAutoSaveSnapshot(entry.project);
+      if (ts) setLastAutoSavedAt(ts);
+      notify(
+        t.projectLoaded(entry.projectName, entry.mutationCount),
+        'success',
+      );
+    },
+    [loadProjectFile, notify, t],
+  );
+
+  const handleDeleteRecent = useCallback((id: string) => {
+    setRecentProjects(removeRecentProject(id));
+  }, []);
+
+  const handleClearRecent = useCallback(() => {
+    clearRecentProjects();
+    setRecentProjects([]);
+  }, []);
 
   // Global keyboard shortcuts (Ctrl+Z, Ctrl+Shift+Z, Ctrl+S)
   useEffect(() => {
@@ -122,6 +201,11 @@ export const App: React.FC = () => {
         onSaveProject={() => void handleSaveProject()}
         onOpenExport={() => setExportOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        recentProjects={recentProjects}
+        lastAutoSavedAt={lastAutoSavedAt}
+        onLoadRecentProject={handleLoadRecent}
+        onDeleteRecentProject={handleDeleteRecent}
+        onClearRecentProjects={handleClearRecent}
       />
 
       <main className="flex-1 min-h-0 overflow-hidden">

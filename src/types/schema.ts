@@ -17,11 +17,13 @@ export const SYMBOL_SHAPES = [
   'circle-open',
   'square-filled',
   'square-open',
+  'square-nested',
   'diamond-filled',
   'diamond-open',
   'triangle-up-filled',
   'triangle-up-open',
   'triangle-down-filled',
+  'arrow-short',
   'cross',
 ] as const;
 
@@ -72,6 +74,7 @@ export const MutationRecordSchema = z.object({
   phenotype_or_type: z.string().default('Belirtilmemiş'),
   notes: z.string().optional(),
   side_override: z.enum(['auto', 'top', 'bottom']).optional().default('auto'),
+  mode2_multiplier_unit: z.number().int().min(0).max(100).nullable().optional(),
 });
 
 export type MutationRecord = z.infer<typeof MutationRecordSchema>;
@@ -174,6 +177,11 @@ export const StyleConfigSchema = z.object({
   mode1BarHeight: z.number().min(16).max(60).default(32),
 
   // Mode 2: cDNA / Exon Frequency Lollipop Map
+  mode2SplitBy: z
+    .enum(['top-only', 'frequency', 'phenotype', 'mutation-type', 'alternating'])
+    .default('top-only'),
+  mode2SplitMinCount: z.number().int().min(1).max(500).default(5),
+  mode2TopPhenotype: z.string().default('LAD-I0'),
   mode2ClusterThreshold: z.number().int().min(2).max(50).default(10),
   mode2MaxClusterWidth: z.number().int().min(2).max(12).default(5),
   mode2ShowDomainsBelow: z.boolean().default(true),
@@ -195,6 +203,29 @@ export const StyleConfigSchema = z.object({
   mode2LeaderDashed: z.boolean().default(true),
   mode2ExonGap: z.number().min(0).max(10).default(2),
   mode2BarHeight: z.number().min(16).max(52).default(28),
+
+  // Long label truncation + bottom footnote list
+  truncateLongLabels: z.boolean().default(false),
+  maxLabelLength: z.number().int().min(10).max(80).default(24),
+  showTruncatedFootnote: z.boolean().default(true),
+
+  // Canvas extra outer margins & legend collision avoidance
+  paddingTop: z.number().int().min(0).max(240).default(0),
+  paddingBottom: z.number().int().min(0).max(240).default(0),
+  paddingLeft: z.number().int().min(0).max(240).default(0),
+  paddingRight: z.number().int().min(0).max(240).default(0),
+  avoidLegendOverlap: z.boolean().default(false),
+
+  // Workable canvas expansion on top/bottom/left/right without shrinking chart content
+  canvasExpandTop: z.number().int().min(0).max(800).default(0),
+  canvasExpandBottom: z.number().int().min(0).max(800).default(0),
+  canvasExpandLeft: z.number().int().min(0).max(800).default(0),
+  canvasExpandRight: z.number().int().min(0).max(800).default(0),
+
+  // Mode 2 multiplier symbols (e.g. 5x / 10x summary icon)
+  mode2UseMultiplierSymbol: z.boolean().default(false),
+  mode2MultiplierUnit: z.number().int().min(2).max(100).default(5),
+  mode2MultiplierShape: z.enum(SYMBOL_SHAPES).default('square-nested'),
 });
 
 export type StyleConfig = z.infer<typeof StyleConfigSchema>;
@@ -217,10 +248,21 @@ export const LabelCoordSchema = z.object({
 
 export type LabelCoord = z.infer<typeof LabelCoordSchema>;
 
+export function normalizeLabelAngle(deg: number): number {
+  let wrapped = Math.round(deg) % 360;
+  if (wrapped > 180) wrapped -= 360;
+  if (wrapped < -180) wrapped += 360;
+  return Object.is(wrapped, -0) ? 0 : wrapped;
+}
+
 export const ManualLabelPositionsSchema = z.object({
   'protein-domain': z.record(z.string(), LabelCoordSchema).default({}),
   'cdna-exon': z.record(z.string(), LabelCoordSchema).default({}),
   'cdna-exon-clusters': z.record(z.string(), LabelCoordSchema).default({}),
+  'protein-domain-angles': z.record(z.string(), z.number().min(-180).max(180)).default({}),
+  'cdna-exon-angles': z.record(z.string(), z.number().min(-180).max(180)).default({}),
+  'protein-domain-legend': LabelCoordSchema.nullable().optional().default(null),
+  'cdna-exon-legend': LabelCoordSchema.nullable().optional().default(null),
 });
 
 export type ManualLabelPositions = z.infer<typeof ManualLabelPositionsSchema>;
@@ -256,8 +298,11 @@ export interface AISettings {
   openrouterApiKey: string;
   model: string;
   chunkMaxLines: number;
+  chunkMaxChars: number;
   chunkOverlapLines: number;
   temperature: number;
+  singlePromptMode?: boolean;
+  requestTimeoutSec?: number;
 }
 
 export const GEMINI_MODELS = [
@@ -290,8 +335,11 @@ export const DEFAULT_AI_SETTINGS: AISettings = {
   openrouterApiKey: '',
   model: 'gemini-2.5-flash',
   chunkMaxLines: 25,
+  chunkMaxChars: 3200,
   chunkOverlapLines: 1,
   temperature: 0,
+  singlePromptMode: false,
+  requestTimeoutSec: 120,
 };
 
 export function createDefaultMutationStyles(): Record<MutationType, MutationTypeStyle> {
@@ -332,6 +380,9 @@ export function createDefaultStyleConfig(overrides?: Partial<StyleConfig>): Styl
     mode1ShowCount: true,
     mode1ShowPhenotype: false,
     mode1BarHeight: 32,
+    mode2SplitBy: 'top-only',
+    mode2SplitMinCount: 5,
+    mode2TopPhenotype: 'LAD-I0',
     mode2ClusterThreshold: 10,
     mode2MaxClusterWidth: 5,
     mode2ShowDomainsBelow: true,
@@ -353,7 +404,39 @@ export function createDefaultStyleConfig(overrides?: Partial<StyleConfig>): Styl
     mode2LeaderDashed: true,
     mode2ExonGap: 2,
     mode2BarHeight: 28,
+    truncateLongLabels: false,
+    maxLabelLength: 24,
+    showTruncatedFootnote: true,
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingLeft: 0,
+    paddingRight: 0,
+    avoidLegendOverlap: false,
+    canvasExpandTop: 0,
+    canvasExpandBottom: 0,
+    canvasExpandLeft: 0,
+    canvasExpandRight: 0,
+    mode2UseMultiplierSymbol: false,
+    mode2MultiplierUnit: 5,
+    mode2MultiplierShape: 'square-nested',
     ...overrides,
+  };
+}
+
+export function getEffectiveCanvasSize(
+  style: Pick<
+    StyleConfig,
+    | 'width'
+    | 'height'
+    | 'canvasExpandTop'
+    | 'canvasExpandBottom'
+    | 'canvasExpandLeft'
+    | 'canvasExpandRight'
+  >,
+): { width: number; height: number } {
+  return {
+    width: style.width + (style.canvasExpandLeft ?? 0) + (style.canvasExpandRight ?? 0),
+    height: style.height + (style.canvasExpandTop ?? 0) + (style.canvasExpandBottom ?? 0),
   };
 }
 
@@ -455,10 +538,12 @@ export const SYMBOL_SHAPE_LABELS_TR: Record<SymbolShape, string> = {
   'circle-open': 'Boş Daire ○',
   'square-filled': 'Dolu Kare ■',
   'square-open': 'Boş Kare □',
+  'square-nested': 'İç İçe Kare ▣',
   'diamond-filled': 'Dolu Baklava ◆',
   'diamond-open': 'Boş Baklava ◇',
   'triangle-up-filled': 'Dolu Üçgen (Yukarı) ▲',
   'triangle-up-open': 'Boş Üçgen (Yukarı) △',
   'triangle-down-filled': 'Dolu Üçgen (Aşağı) ▼',
+  'arrow-short': 'Kısa Saplı Ok ⇩',
   cross: 'Çarpı ✕',
 };

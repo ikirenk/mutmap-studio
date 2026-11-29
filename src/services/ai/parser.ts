@@ -7,7 +7,12 @@ import {
   MutationType,
 } from '../../types/schema';
 import { platformFetch } from '../platform';
-import { deduplicateMutations, splitTableIntoChunks } from './chunker';
+import {
+  TableChunk,
+  bisectTableChunk,
+  deduplicateMutations,
+  splitTableIntoChunks,
+} from './chunker';
 
 const RawMutationFromAISchema = z.object({
   cDNA_change: z.string().optional().default(''),
@@ -419,6 +424,13 @@ async function callWithRetry<T>(
   throw lastError;
 }
 
+export function resolveRequestTimeoutMs(settings: AISettings): number {
+  const sec = Number.isFinite(settings.requestTimeoutSec)
+    ? Number(settings.requestTimeoutSec)
+    : 120;
+  return Math.max(15_000, Math.min(600_000, Math.round(sec * 1000)));
+}
+
 async function callGeminiChunk(
   chunkText: string,
   settings: AISettings,
@@ -458,7 +470,7 @@ async function callGeminiChunk(
       'x-goog-api-key': settings.geminiApiKey.trim(),
     },
     body,
-    timeoutMs: 90000,
+    timeoutMs: resolveRequestTimeoutMs(settings),
     signal,
   });
 
@@ -487,6 +499,7 @@ async function callChatCompletionsChunk(options: {
   model: string;
   chunkText: string;
   temperature: number;
+  timeoutMs: number;
   extraHeaders?: Record<string, string>;
   signal?: AbortSignal;
 }): Promise<unknown> {
@@ -523,7 +536,7 @@ async function callChatCompletionsChunk(options: {
     method: 'POST',
     headers,
     body: makePayload(true, allowTemp),
-    timeoutMs: 90000,
+    timeoutMs: options.timeoutMs,
     signal: options.signal,
   });
 
@@ -534,7 +547,7 @@ async function callChatCompletionsChunk(options: {
       method: 'POST',
       headers,
       body: makePayload(false, false),
-      timeoutMs: 90000,
+      timeoutMs: options.timeoutMs,
       signal: options.signal,
     });
   }
@@ -596,6 +609,7 @@ async function callOpenAIChunk(
     model: settings.model.trim() || 'gpt-4o-mini',
     chunkText,
     temperature: settings.temperature ?? 0,
+    timeoutMs: resolveRequestTimeoutMs(settings),
     signal,
   });
 }
@@ -612,6 +626,7 @@ async function callOpenRouterChunk(
     model: settings.model.trim() || 'google/gemini-2.5-flash',
     chunkText,
     temperature: settings.temperature ?? 0,
+    timeoutMs: resolveRequestTimeoutMs(settings),
     extraHeaders: {
       'HTTP-Referer': 'https://mutmap.studio.local',
       'X-Title': 'MutMap Studio',
@@ -630,6 +645,12 @@ export interface AIParseResult {
   mutations: MutationRecord[];
   chunksProcessed: number;
   warnings: string[];
+}
+
+function isTimeoutError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /zaman aşım|timeout|aborted/i.test(msg);
 }
 
 export async function parseMutationsWithAI(
@@ -659,10 +680,25 @@ export async function parseMutationsWithAI(
     throw new Error(missingMessages[settings.provider]);
   }
 
-  const chunks = splitTableIntoChunks(rawText, {
-    maxLinesPerChunk: settings.chunkMaxLines,
-    overlapLines: settings.chunkOverlapLines,
-  });
+  const trimmedRaw = rawText.trim();
+  const chunks: TableChunk[] = settings.singlePromptMode
+    ? trimmedRaw
+      ? [
+          {
+            index: 0,
+            totalChunks: 1,
+            headerBlock: '',
+            bodyText: trimmedRaw,
+            fullText: trimmedRaw,
+            rowCount: trimmedRaw.split(/\r?\n/).length,
+          },
+        ]
+      : []
+    : splitTableIntoChunks(rawText, {
+        maxLinesPerChunk: settings.chunkMaxLines,
+        maxCharsPerChunk: settings.chunkMaxChars ?? 3200,
+        overlapLines: settings.chunkOverlapLines,
+      });
 
   if (chunks.length === 0) {
     throw new Error('Ayrıştırılacak metin bulunamadı.');
@@ -670,46 +706,75 @@ export async function parseMutationsWithAI(
 
   const allNormalized: MutationRecord[] = [];
   const warnings: string[] = [];
+  let completedUnits = 0;
+  let totalPlannedUnits = chunks.length;
+  let chunksProcessed = 0;
 
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    const payload = await callWithRetry(() => {
+  const invokeChunkProvider = (chunkText: string) =>
+    callWithRetry(() => {
       if (settings.provider === 'gemini') {
-        return callGeminiChunk(chunk.fullText, settings, callbacks.signal);
+        return callGeminiChunk(chunkText, settings, callbacks.signal);
       }
       if (settings.provider === 'openai') {
-        return callOpenAIChunk(chunk.fullText, settings, callbacks.signal);
+        return callOpenAIChunk(chunkText, settings, callbacks.signal);
       }
-      return callOpenRouterChunk(chunk.fullText, settings, callbacks.signal);
+      return callOpenRouterChunk(chunkText, settings, callbacks.signal);
     }, callbacks.signal);
 
-    const validated = RawMutationEnvelopeSchema.safeParse(payload);
-    if (!validated.success) {
-      warnings.push(
-        `Parça ${i + 1}/${chunks.length} doğrulama uyarısı: ${validated.error.issues[0]?.message ?? 'beklenmeyen şema'}`,
-      );
-      continue;
+  const processChunk = async (chunk: TableChunk, depth: number): Promise<void> => {
+    if (callbacks.signal?.aborted) {
+      throw new DOMException('İstek iptal edildi.', 'AbortError');
     }
 
-    const items = Array.isArray(validated.data)
-      ? validated.data
-      : validated.data.mutations;
+    try {
+      const payload = await invokeChunkProvider(chunk.fullText);
+      chunksProcessed += 1;
 
-    for (let j = 0; j < items.length; j++) {
-      allNormalized.push(normalizeMutationRecord(items[j], allNormalized.length + j));
+      const validated = RawMutationEnvelopeSchema.safeParse(payload);
+      if (!validated.success) {
+        warnings.push(
+          `Parça ${completedUnits + 1}/${totalPlannedUnits} doğrulama uyarısı: ${validated.error.issues[0]?.message ?? 'beklenmeyen şema'}`,
+        );
+      } else {
+        const items = Array.isArray(validated.data)
+          ? validated.data
+          : validated.data.mutations;
+        for (let j = 0; j < items.length; j++) {
+          allNormalized.push(normalizeMutationRecord(items[j], allNormalized.length + j));
+        }
+      }
+
+      completedUnits += 1;
+      callbacks.onProgress?.({
+        completedChunks: completedUnits,
+        totalChunks: totalPlannedUnits,
+        extractedCount: allNormalized.length,
+      });
+    } catch (err) {
+      if (callbacks.signal?.aborted) {
+        throw err;
+      }
+      if (isTimeoutError(err) && depth < 3 && !settings.singlePromptMode) {
+        const halves = bisectTableChunk(chunk);
+        if (halves) {
+          totalPlannedUnits += 1;
+          await processChunk(halves[0], depth + 1);
+          await processChunk(halves[1], depth + 1);
+          return;
+        }
+      }
+      throw err;
     }
+  };
 
-    callbacks.onProgress?.({
-      completedChunks: i + 1,
-      totalChunks: chunks.length,
-      extractedCount: allNormalized.length,
-    });
+  for (const chunk of chunks) {
+    await processChunk(chunk, 0);
   }
 
   const deduplicated = deduplicateMutations(allNormalized);
   return {
     mutations: deduplicated,
-    chunksProcessed: chunks.length,
+    chunksProcessed,
     warnings,
   };
 }

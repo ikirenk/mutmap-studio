@@ -5,8 +5,12 @@ import {
   LabelCoord,
   MutationRecord,
   StyleConfig,
+  getEffectiveCanvasSize,
+  normalizeLabelAngle,
 } from '../types/schema';
-import { ChartLegend } from './ChartLegend';
+import { ChartFootnotes, estimateFootnoteHeight } from './ChartFootnotes';
+import { ChartLegend, computeLegendSafeInsets } from './ChartLegend';
+import { applyLabelTruncation } from './labelFormat';
 import {
   LabelSide,
   computeLeaderPolyline,
@@ -27,8 +31,15 @@ export interface ProteinDomainChartProps {
   mutations: MutationRecord[];
   style: StyleConfig;
   manualPositions: Record<string, LabelCoord>;
+  manualAngles: Record<string, number>;
+  manualLegendPosition: LabelCoord | null;
+  selectedLabelId: string | null;
+  onSelectLabel: (id: string | null, defaultAngle?: number) => void;
   onCommitLabelPosition: (id: string, coord: LabelCoord) => void;
+  onCommitLabelAngle: (id: string, angle: number) => void;
   onResetLabelPosition: (id: string) => void;
+  onCommitLegendPosition: (coord: LabelCoord) => void;
+  onResetLegendPosition: () => void;
   onHoverMutation?: (info: HoveredMutationInfo | null) => void;
 }
 
@@ -81,37 +92,95 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
   mutations,
   style,
   manualPositions,
+  manualAngles,
+  manualLegendPosition,
+  selectedLabelId,
+  onSelectLabel,
   onCommitLabelPosition,
+  onCommitLabelAngle,
   onResetLabelPosition,
+  onCommitLegendPosition,
+  onResetLegendPosition,
   onHoverMutation,
 }) => {
   const [dragging, setDragging] = useState<{
     id: string;
     x: number;
     y: number;
+    startX: number;
+    startY: number;
     offsetX: number;
     offsetY: number;
+    defaultAngle: number;
+  } | null>(null);
+  const [rotating, setRotating] = useState<{
+    id: string;
+    pivotX: number;
+    pivotY: number;
+    angle: number;
   } | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const dragMovedRef = useRef(false);
 
-  const width = style.width;
-  const height = style.height;
-  const marginLeft = 64;
-  const marginRight = 64;
-  const titleOffset = style.showTitle ? 62 : 22;
-  const bottomReserve =
-    style.legendPosition === 'bottom-center' ||
+  const { width, height } = getEffectiveCanvasSize(style);
+  const plottableMutations = useMemo(() => {
+    const valid = mutations.filter((m) => m.position_aa !== null && m.position_aa > 0);
+    return [...valid].sort((a, b) => (a.position_aa ?? 0) - (b.position_aa ?? 0));
+  }, [mutations]);
+
+  const legendInsets = useMemo(
+    () => computeLegendSafeInsets(style, plottableMutations, manualLegendPosition),
+    [style, plottableMutations, manualLegendPosition],
+  );
+
+  const marginLeft = 64 + style.paddingLeft + style.canvasExpandLeft + legendInsets.left;
+  const marginRight = 64 + style.paddingRight + style.canvasExpandRight + legendInsets.right;
+  const baseTitleOffset =
+    (style.showTitle ? 62 : 22) + style.paddingTop + legendInsets.top;
+  const titleOffset = baseTitleOffset;
+
+  const { displayById, footnotes } = useMemo(
+    () =>
+      applyLabelTruncation(
+        plottableMutations.map((m) => ({
+          id: m.id,
+          fullText: formatMutationLabel(m, style),
+        })),
+        {
+          enabled: style.truncateLongLabels,
+          maxLength: style.maxLabelLength,
+        },
+      ),
+    [plottableMutations, style],
+  );
+
+  const visibleFootnotes = style.showTruncatedFootnote ? footnotes : [];
+  const footnoteHeight = estimateFootnoteHeight(
+    visibleFootnotes,
+    width,
+    8.5,
+    marginLeft,
+    marginRight,
+  );
+  const baseBottomReserve =
+    (style.legendPosition === 'bottom-center' ||
     style.legendPosition === 'bottom-left' ||
     style.legendPosition === 'bottom-right'
       ? 68
-      : 28;
+      : 28) +
+    style.paddingBottom +
+    legendInsets.bottom +
+    footnoteHeight;
+  const bottomReserve = baseBottomReserve + style.canvasExpandBottom;
 
   const barHeight = style.mode1BarHeight;
-  const barCenterY =
+  const baseCenterY =
     style.mode1SplitBy === 'top-only'
-      ? Math.round((height - bottomReserve) * 0.72)
-      : Math.round(titleOffset + (height - titleOffset - bottomReserve) * 0.5);
+      ? Math.round((style.height - baseBottomReserve) * 0.72)
+      : Math.round(
+          baseTitleOffset + (style.height - baseTitleOffset - baseBottomReserve) * 0.5,
+        );
+  const barCenterY = baseCenterY + style.canvasExpandTop;
   const barTopY = barCenterY - barHeight / 2;
   const barBottomY = barCenterY + barHeight / 2;
   const rulerY = barBottomY + 18;
@@ -123,13 +192,8 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
         .domain([1, Math.max(1, gene.proteinLengthAa)])
         .range([marginLeft, width - marginRight])
         .clamp(true),
-    [gene.proteinLengthAa, width],
+    [gene.proteinLengthAa, width, marginLeft, marginRight],
   );
-
-  const plottableMutations = useMemo(() => {
-    const valid = mutations.filter((m) => m.position_aa !== null && m.position_aa > 0);
-    return [...valid].sort((a, b) => (a.position_aa ?? 0) - (b.position_aa ?? 0));
-  }, [mutations]);
 
   const sideById = useMemo(() => {
     const map = new Map<string, LabelSide>();
@@ -169,13 +233,13 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
       id: m.id,
       anchorX: xScale(m.position_aa ?? 1),
       side: sideById.get(m.id) ?? 'top',
-      text: formatMutationLabel(m, style),
+      text: displayById.get(m.id) ?? formatMutationLabel(m, style),
     }));
 
     return computeMode1Layout(items, {
       minX: marginLeft - 14,
       maxX: width - marginRight + 14,
-      barTopY,
+      barTopY: style.mode1LabelLayout === 'horizontal-tiered' ? barTopY - 8 : barTopY - 18,
       barBottomY: rulerY + 12,
       fontSize: style.labelFontSize,
       symbolSize: maxSymSize,
@@ -190,6 +254,8 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
     style,
     width,
     height,
+    marginLeft,
+    marginRight,
     barTopY,
     rulerY,
     titleOffset,
@@ -208,6 +274,7 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
     id: string,
     currentX: number,
     currentY: number,
+    defaultAngle: number,
   ) => {
     if (e.button !== 0 || !svgRef.current) return;
     e.stopPropagation();
@@ -219,8 +286,11 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
       id,
       x: currentX,
       y: currentY,
+      startX: currentX,
+      startY: currentY,
       offsetX: currentX - ptr.x,
       offsetY: currentY - ptr.y,
+      defaultAngle,
     });
   };
 
@@ -229,6 +299,12 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
     const ptr = clientToSvgPoint(svgRef.current, e.clientX, e.clientY);
     const nextX = Math.max(20, Math.min(width - 20, ptr.x + dragging.offsetX));
     const nextY = Math.max(20, Math.min(height - 20, ptr.y + dragging.offsetY));
+    if (
+      !dragMovedRef.current &&
+      Math.hypot(nextX - dragging.startX, nextY - dragging.startY) < 2.5
+    ) {
+      return;
+    }
     dragMovedRef.current = true;
     setDragging((prev) => (prev ? { ...prev, x: nextX, y: nextY } : null));
   };
@@ -243,8 +319,51 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
         x: Math.round(dragging.x * 10) / 10,
         y: Math.round(dragging.y * 10) / 10,
       });
+    } else {
+      onSelectLabel(id, dragging.defaultAngle);
     }
     setDragging(null);
+  };
+
+  const handleRotatePointerDown = (
+    e: React.PointerEvent<SVGCircleElement>,
+    id: string,
+    pivotX: number,
+    pivotY: number,
+    currentAngle: number,
+  ) => {
+    if (e.button !== 0 || !svgRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setRotating({ id, pivotX, pivotY, angle: currentAngle });
+  };
+
+  const handleRotatePointerMove = (
+    e: React.PointerEvent<SVGCircleElement>,
+    id: string,
+  ) => {
+    if (!rotating || rotating.id !== id || !svgRef.current) return;
+    e.stopPropagation();
+    const ptr = clientToSvgPoint(svgRef.current, e.clientX, e.clientY);
+    const rawDeg =
+      Math.atan2(ptr.y - rotating.pivotY, ptr.x - rotating.pivotX) * (180 / Math.PI);
+    const snapped = e.shiftKey ? Math.round(rawDeg / 15) * 15 : rawDeg;
+    const nextAngle = normalizeLabelAngle(snapped);
+    setRotating((prev) => (prev ? { ...prev, angle: nextAngle } : null));
+  };
+
+  const handleRotatePointerUp = (
+    e: React.PointerEvent<SVGCircleElement>,
+    id: string,
+  ) => {
+    if (!rotating || rotating.id !== id) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    onCommitLabelAngle(id, rotating.angle);
+    setRotating(null);
   };
 
   const backboneStartX = xScale(1);
@@ -260,6 +379,7 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
       viewBox={`0 0 ${width} ${height}`}
       fontFamily={style.fontFamily}
       style={{ userSelect: 'none', display: 'block' }}
+      onPointerDown={() => onSelectLabel(null)}
     >
       {/* Backdrop */}
       <g id="layer-backdrop">
@@ -276,8 +396,8 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
       {style.showTitle && (
         <g id="layer-title">
           <text
-            x={marginLeft}
-            y={30}
+            x={64 + style.paddingLeft}
+            y={30 + style.paddingTop}
             fontFamily={style.fontFamily}
             fontSize={style.titleFontSize}
             fontWeight="bold"
@@ -287,8 +407,8 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
           </text>
           {style.subtitle && (
             <text
-              x={marginLeft}
-              y={48}
+              x={64 + style.paddingLeft}
+              y={48 + style.paddingTop}
               fontFamily={style.fontFamily}
               fontSize={Math.max(10, style.titleFontSize - 6)}
               fill="#475569"
@@ -505,14 +625,13 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
           const isManual = Boolean(manual);
           const isHover = hoveredId === m.id;
 
-          const labelText = formatMutationLabel(m, style);
+          const labelText = displayById.get(m.id) ?? formatMutationLabel(m, style);
           const symStyle = style.mutationStyles[m.mutation_type];
           const symSize = symStyle.size;
           const estWidth = estimateLabelWidth(labelText, style.labelFontSize, symSize);
 
-          const isRotated = style.mode1LabelLayout !== 'horizontal-tiered';
           const isAbove = ly <= barCenterY;
-          const rotationAngle =
+          const defaultAngle =
             style.mode1LabelLayout === 'angled-45'
               ? isAbove
                 ? -45
@@ -522,20 +641,34 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
                   ? -90
                   : 90
                 : 0;
+          const manualAngle = manualAngles[m.id];
+          const liveAngle = rotating?.id === m.id ? rotating.angle : undefined;
+          const effectiveAngle = liveAngle ?? manualAngle ?? defaultAngle;
+          const isRotated = Math.abs(effectiveAngle) > 0.1;
+          const hasCustomOverride = isManual || manualAngle !== undefined;
+          const isSelected = selectedLabelId === m.id;
 
           const symCx = isRotated ? 0 : -estWidth / 2 + symSize + 4;
           const textX = isRotated ? symSize * 1.8 + 4 : symCx + symSize + 5;
+          const hitX = isRotated ? -10 : -estWidth / 2 - 2;
+          const hitWidth = estWidth + 8;
+          const handleX = hitX + hitWidth + 16;
 
           return (
             <g
               key={`label-${m.id}`}
               transform={`translate(${lx.toFixed(1)}, ${ly.toFixed(1)})${
-                isRotated ? ` rotate(${rotationAngle})` : ''
+                isRotated ? ` rotate(${effectiveAngle})` : ''
               }`}
               style={{ cursor: isDrag ? 'grabbing' : 'grab' }}
-              onPointerDown={(e) => handlePointerDown(e, m.id, lx, ly)}
+              onPointerDown={(e) => handlePointerDown(e, m.id, lx, ly, defaultAngle)}
               onPointerMove={(e) => handlePointerMove(e, m.id)}
               onPointerUp={(e) => handlePointerUp(e, m.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onSelectLabel(m.id, defaultAngle);
+              }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 onResetLabelPosition(m.id);
@@ -563,23 +696,29 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
               {/* Invisible hit area for easy dragging */}
               <rect
                 data-export-ignore="true"
-                x={isRotated ? -10 : -estWidth / 2 - 2}
+                x={hitX}
                 y={-auto.boxHeight / 2 - 2}
-                width={estWidth + 8}
+                width={hitWidth}
                 height={auto.boxHeight + 4}
                 rx={4}
-                fill={isHover || isDrag ? 'rgba(99, 102, 241, 0.08)' : 'transparent'}
+                fill={
+                  isSelected
+                    ? 'rgba(79, 70, 229, 0.12)'
+                    : isHover || isDrag
+                      ? 'rgba(99, 102, 241, 0.08)'
+                      : 'transparent'
+                }
                 stroke={
-                  isDrag
+                  isSelected || isDrag
                     ? '#4f46e5'
-                    : isManual
+                    : hasCustomOverride
                       ? 'rgba(79, 70, 229, 0.45)'
                       : isHover
                         ? '#94a3b8'
                         : 'none'
                 }
-                strokeWidth={1}
-                strokeDasharray={isManual && !isDrag ? '3,2' : undefined}
+                strokeWidth={isSelected ? 1.4 : 1}
+                strokeDasharray={hasCustomOverride && !isDrag && !isSelected ? '3,2' : undefined}
               />
 
               <MutationSymbol
@@ -588,6 +727,11 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
                 cy={0}
                 size={symSize}
                 color={symStyle.color}
+                rotation={
+                  symStyle.shape === 'arrow-short'
+                    ? (isAbove ? 0 : 180) - (isRotated ? effectiveAngle : 0)
+                    : undefined
+                }
               />
 
               <text
@@ -602,13 +746,61 @@ export const ProteinDomainChart: React.FC<ProteinDomainChartProps> = ({
               >
                 {labelText}
               </text>
+
+              {isSelected && (
+                <g data-export-ignore="true">
+                  <line
+                    x1={hitX + hitWidth}
+                    y1={0}
+                    x2={handleX}
+                    y2={0}
+                    stroke="#4f46e5"
+                    strokeWidth={1.2}
+                    strokeDasharray="2,2"
+                  />
+                  <circle
+                    cx={handleX}
+                    cy={0}
+                    r={5.5}
+                    fill="#4f46e5"
+                    stroke="#ffffff"
+                    strokeWidth={1.5}
+                    pointerEvents="all"
+                    style={{ cursor: rotating?.id === m.id ? 'grabbing' : 'grab' }}
+                    onPointerDown={(e) =>
+                      handleRotatePointerDown(e, m.id, lx, ly, effectiveAngle)
+                    }
+                    onPointerMove={(e) => handleRotatePointerMove(e, m.id)}
+                    onPointerUp={(e) => handleRotatePointerUp(e, m.id)}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  />
+                  <circle cx={handleX} cy={0} r={1.8} fill="#ffffff" pointerEvents="none" />
+                </g>
+              )}
             </g>
           );
         })}
       </g>
 
+      {/* Footnotes for truncated long mutation names */}
+      <ChartFootnotes
+        footnotes={visibleFootnotes}
+        width={width}
+        bottomY={height - 8 - style.paddingBottom}
+        fontFamily={style.fontFamily}
+        marginLeft={marginLeft}
+        marginRight={marginRight}
+      />
+
       {/* Academic Legend */}
-      <ChartLegend style={style} mutations={plottableMutations} />
+      <ChartLegend
+        svgRef={svgRef}
+        style={style}
+        mutations={plottableMutations}
+        manualPosition={manualLegendPosition}
+        onCommitPosition={onCommitLegendPosition}
+        onResetPosition={onResetLegendPosition}
+      />
     </svg>
   );
 };

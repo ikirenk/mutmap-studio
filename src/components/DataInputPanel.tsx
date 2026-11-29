@@ -29,6 +29,7 @@ export const DataInputPanel: React.FC<DataInputPanelProps> = ({
   const rawInputText = useProjectStore((s) => s.rawInputText);
   const setRawInputText = useProjectStore((s) => s.setRawInputText);
   const aiSettings = useProjectStore((s) => s.aiSettings);
+  const saveAISettingsToDisk = useProjectStore((s) => s.saveAISettingsToDisk);
   const setMutations = useProjectStore((s) => s.setMutations);
   const appendMutations = useProjectStore((s) => s.appendMutations);
 
@@ -40,10 +41,13 @@ export const DataInputPanel: React.FC<DataInputPanelProps> = ({
   const abortRef = useRef<AbortController | null>(null);
 
   const estimatedChunks = rawInputText.trim()
-    ? splitTableIntoChunks(rawInputText, {
-        maxLinesPerChunk: aiSettings.chunkMaxLines,
-        overlapLines: aiSettings.chunkOverlapLines,
-      }).length
+    ? aiSettings.singlePromptMode
+      ? 1
+      : splitTableIntoChunks(rawInputText, {
+          maxLinesPerChunk: aiSettings.chunkMaxLines,
+          maxCharsPerChunk: aiSettings.chunkMaxChars ?? 3200,
+          overlapLines: aiSettings.chunkOverlapLines,
+        }).length
     : 0;
 
   const hasApiKey =
@@ -165,6 +169,25 @@ export const DataInputPanel: React.FC<DataInputPanelProps> = ({
               {t.chunksLabel(estimatedChunks)}
             </span>
           )}
+          <label
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-[11px] text-slate-700 cursor-pointer"
+            title={t.singlePromptModeHint}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(aiSettings.singlePromptMode)}
+              onChange={(e) =>
+                void saveAISettingsToDisk({
+                  ...aiSettings,
+                  singlePromptMode: e.target.checked,
+                })
+              }
+            />
+            <span>{t.singlePromptShortBtn}</span>
+          </label>
+          <span className="text-[11px] text-slate-500 font-mono">
+            ⏱ {aiSettings.requestTimeoutSec ?? 120}s
+          </span>
         </div>
 
         <button
